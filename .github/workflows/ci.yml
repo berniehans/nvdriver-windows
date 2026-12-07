@@ -1,0 +1,89 @@
+name: Offline Validation Gate
+
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'analysis/**'
+      - 'assets/**'
+      - 'captures/**'
+      - 'docs/**'
+      - 'reports/**'
+      - '.coderabbit.yaml'
+      - '.greptile/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'analysis/**'
+      - 'assets/**'
+      - 'captures/**'
+      - 'docs/**'
+      - 'reports/**'
+      - '.coderabbit.yaml'
+      - '.greptile/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate-offline:
+    name: Windows Offline Gate (6/6)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Ensure LLVM tools on PATH
+        run: |
+          $candidates = @(
+            "C:\Program Files\LLVM\bin"
+          ) + (
+            Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" -Directory -ErrorAction SilentlyContinue |
+              Select-Object -ExpandProperty FullName
+          )
+          foreach ($dir in $candidates) {
+            if ((Test-Path $dir) -and ($env:PATH -notlike "*$dir*")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $dir
+              $env:PATH = "$dir;$env:PATH"
+            }
+          }
+          foreach ($tool in @("llvm-objdump", "llvm-dlltool")) {
+            $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+            if (-not $cmd) {
+              throw "Required LLVM tool '$tool' not found on PATH."
+            }
+            Write-Host "$tool -> $($cmd.Source)"
+          }
+          llvm-objdump --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Rust toolchain
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          cargo --version
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Run offline validation gate
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
